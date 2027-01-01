@@ -5,6 +5,7 @@ import os
 import random
 import re
 import sqlite3
+import time
 from datetime import timedelta
 
 from aiogram import Bot, Dispatcher, F
@@ -26,6 +27,8 @@ CREATE TABLE IF NOT EXISTS users(chat INT, id INT, username TEXT, name TEXT, PRI
 CREATE TABLE IF NOT EXISTS roles(chat INT, priority INT, name TEXT, PRIMARY KEY(chat, priority));
 CREATE TABLE IF NOT EXISTS user_roles(chat INT, user INT, priority INT, PRIMARY KEY(chat, user));
 CREATE TABLE IF NOT EXISTS warns(chat INT, user INT, count INT, PRIMARY KEY(chat, user));
+CREATE TABLE IF NOT EXISTS punished(chat INT, user INT, kind TEXT, PRIMARY KEY(chat, user, kind));
+CREATE TABLE IF NOT EXISTS croc(chat INT PRIMARY KEY, host INT, word TEXT, ts REAL);
 """)
 
 
@@ -109,9 +112,12 @@ HELP = """<b>Модерация</b> (ответом или @username)
 /дроль @user 99 — выдать
 /броль @user — снять
 /стафф — список
+/банлист, /мутлист — кто в бане и муте
+/del — удалить сообщение (ответом)
 
 <b>Игра</b>
-/кнб — камень, ножницы, бумага"""
+/кнб — камень, ножницы, бумага
+/крок — крокодил, /крокстоп — остановить"""
 
 
 async def create_role(m, args):
@@ -166,6 +172,60 @@ async def staff(m, args):
     return "\n".join(lines) if len(lines) > 1 else "Ролей пока нет."
 
 
+def mark(chat, user, kind, on=True):
+    if on:
+        run("INSERT OR IGNORE INTO punished VALUES(?,?,?)", chat, user, kind)
+    else:
+        run("DELETE FROM punished WHERE chat=? AND user=? AND kind=?", chat, user, kind)
+
+
+async def punish_list(m, bot, kind):
+    lines = []
+    rows = run("""SELECT p.user, COALESCE(u.name, p.user) FROM punished p
+                  LEFT JOIN users u ON u.chat=p.chat AND u.id=p.user
+                  WHERE p.chat=? AND p.kind=?""", m.chat.id, kind)
+    for uid, name in rows:
+        member = await bot.get_chat_member(m.chat.id, uid)
+        active = member.status == ("kicked" if kind == "ban" else "restricted")
+        if active and kind == "mute":
+            active = not member.can_send_messages
+        if active:
+            lines.append(f"• {mention(uid, str(name))}")
+        else:  # срок истёк или сняли вручную
+            mark(m.chat.id, uid, kind, False)
+    title = "Забаненные" if kind == "ban" else "В муте"
+    return f"<b>{title}</b>\n" + ("\n".join(lines[:50]) or "Список пуст.")
+
+
+def normalize(word):
+    return " ".join(word.lower().replace("ё", "е").split())
+
+
+async def host_message(bot, chat_id, user):
+    run("INSERT OR REPLACE INTO croc VALUES(?,?,NULL,?)", chat_id, user.id, time.time())
+    url = f"https://t.me/{(await bot.me()).username}?start=croc_{chat_id}"
+    button = InlineKeyboardButton(text="Загадать слово", url=url)
+    await bot.send_message(
+        chat_id, f"🐊 Ведущий: {mention(user.id, user.full_name)}. Загадайте слово в личке бота.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]))
+
+
+@dp.callback_query(F.data.startswith("croc:"))
+async def croc_offer(call: CallbackQuery, bot: Bot):
+    _, winner, answer = call.data.split(":")
+    if call.from_user.id != int(winner):
+        return await call.answer("Это предложение не вам.", show_alert=True)
+    chat_id = call.message.chat.id
+    await call.message.edit_reply_markup(reply_markup=None)
+    if answer == "no":
+        await call.message.answer("Отказ принят. Напишите /крок, чтобы стать ведущим.")
+    elif run("SELECT 1 FROM croc WHERE chat=?", chat_id):
+        await call.message.answer("Игра уже идёт.")
+    else:
+        await host_message(bot, chat_id, call.from_user)
+    await call.answer()
+
+
 async def moderate(m: Message, bot: Bot, cmd: str, args: list):
     target = get_target(m, args)
     if not target:
@@ -180,29 +240,35 @@ async def moderate(m: Message, bot: Bot, cmd: str, args: list):
         duration = parse_duration(args)
         await bot.restrict_chat_member(chat, uid, ChatPermissions(can_send_messages=False),
                                        until_date=duration)
+        mark(chat, uid, "mute")
         text = f"{who} в муте" + (f" на {duration}." if duration else " навсегда.")
     elif cmd == "размут":
         if member.status != "restricted":
             return "Пользователь не в муте."
         defaults = (await bot.get_chat(chat)).permissions
         await bot.restrict_chat_member(chat, uid, defaults)
+        mark(chat, uid, "mute", False)
         text = f"{who} снова может писать."
     elif cmd == "бан":
         await bot.ban_chat_member(chat, uid)
+        mark(chat, uid, "ban")
         text = f"{who} забанен."
     elif cmd == "разбан":
         await bot.unban_chat_member(chat, uid, only_if_banned=True)
+        mark(chat, uid, "ban", False)
         text = f"{who} разбанен."
     elif cmd == "кик":
         await bot.ban_chat_member(chat, uid)
         await bot.unban_chat_member(chat, uid)
-        text = f"{who} кикнут."
+        text = f"🚪 {who} исключён из группы."
+        mark(chat, uid, "ban", False)
     else:
         rows = run("SELECT count FROM warns WHERE chat=? AND user=?", chat, uid)
         count = rows[0][0] if rows else 0
         count = count + 1 if cmd == "варн" else max(count - 1, 0)
         if count >= MAX_WARNS:
             await bot.ban_chat_member(chat, uid)
+            mark(chat, uid, "ban")
             count = 0
             text = f"{who} получил {MAX_WARNS} варна и забанен."
         else:
@@ -225,9 +291,14 @@ async def commands(m: Message, bot: Bot):
     cmd, _, botname = head[1:].lower().partition("@")
     if botname and botname != (await bot.me()).username.lower():
         return
+    if cmd == "start" and m.chat.type == "private" and args and args[0].startswith("croc_"):
+        changed = run("UPDATE croc SET ts=? WHERE chat=? AND host=? AND word IS NULL RETURNING 1",
+                      time.time(), args[0][5:], m.from_user.id)
+        return await m.answer("Напишите слово одним сообщением." if changed
+                              else "Вы сейчас не ведущий.")
     if cmd in ("start", "help", "помощь"):
         return await m.reply(HELP)
-    if cmd not in {"кнб", "rps", "стафф", *ROLE_COMMANDS, *MOD_COMMANDS}:
+    if cmd not in {"кнб", "rps", "стафф", "банлист", "мутлист", "del", "крок", "крокодил", "крокстоп", *ROLE_COMMANDS, *MOD_COMMANDS}:
         return
     if m.chat.type == "private":
         return await m.reply("Эта команда работает только в группе.")
@@ -235,12 +306,41 @@ async def commands(m: Message, bot: Bot):
         buttons = [InlineKeyboardButton(text=v, callback_data=f"rps:{m.from_user.id}:{k}")
                    for k, v in RPS.items()]
         return await m.reply("Выбирай:", reply_markup=InlineKeyboardMarkup(inline_keyboard=[buttons]))
+    if cmd in ("крок", "крокодил"):
+        if m.sender_chat:
+            return await m.reply("Играть можно только от своего имени.")
+        if run("SELECT 1 FROM croc WHERE chat=?", m.chat.id):
+            return await m.reply("Игра уже идёт. Остановить: /крокстоп")
+        return await host_message(bot, m.chat.id, m.from_user)
+    if cmd == "крокстоп":
+        rows = run("SELECT host FROM croc WHERE chat=?", m.chat.id)
+        if not rows:
+            return await m.reply("Игра не идёт.")
+        if m.from_user.id != rows[0][0] and not await is_admin(m, bot):
+            return await m.reply("Остановить может ведущий или админ.")
+        run("DELETE FROM croc WHERE chat=?", m.chat.id)
+        return await m.reply("Игра остановлена.")
     if cmd == "стафф":
         return await m.reply(await staff(m, args))
     try:
         if not await is_admin(m, bot, need_restrict=cmd in MOD_COMMANDS):
             return await m.reply("Недостаточно прав.")
-        if cmd in MOD_COMMANDS:
+        if cmd == "del":
+            if not m.reply_to_message:
+                return await m.reply("Ответьте на сообщение командой /del")
+            if not m.sender_chat:
+                member = await bot.get_chat_member(m.chat.id, m.from_user.id)
+                if member.status != "creator" and not member.can_delete_messages:
+                    return await m.reply("Нет права удалять сообщения.")
+            try:
+                await m.reply_to_message.delete()
+                await m.delete()
+            except TelegramAPIError:
+                await m.reply("Не удалил. Дайте мне право «Удаление сообщений».")
+            return
+        if cmd in ("банлист", "мутлист"):
+            text = await punish_list(m, bot, "ban" if cmd == "банлист" else "mute")
+        elif cmd in MOD_COMMANDS:
             text = await moderate(m, bot, cmd, args)
         else:
             text = await ROLE_COMMANDS[cmd](m, args)
@@ -248,6 +348,31 @@ async def commands(m: Message, bot: Bot):
     except TelegramAPIError as error:
         logging.warning("Telegram: %s", error)
         await m.reply("Не получилось. Проверьте, что я админ с правом блокировки и это супергруппа.")
+
+
+@dp.message(F.text)
+async def croc_words(m: Message):
+    if m.chat.type == "private":
+        rows = run("SELECT chat FROM croc WHERE host=? AND word IS NULL ORDER BY ts DESC",
+                   m.from_user.id)
+        if not rows:
+            return
+        word = normalize(m.text)
+        if not 2 <= len(word) <= 40:
+            return await m.answer("Слово должно быть от 2 до 40 символов.")
+        run("UPDATE croc SET word=? WHERE chat=?", word, rows[0][0])
+        await m.answer("Принято! Объясняйте слово в группе, не называя его.")
+        return await m.bot.send_message(rows[0][0], "🐊 Слово загадано, угадывайте!")
+    rows = run("SELECT host, word FROM croc WHERE chat=?", m.chat.id)
+    if not rows or m.sender_chat or m.from_user.id == rows[0][0]:
+        return
+    if normalize(m.text).strip(".,!?") != rows[0][1]:
+        return
+    run("DELETE FROM croc WHERE chat=?", m.chat.id)
+    buttons = [InlineKeyboardButton(text=t, callback_data=f"croc:{m.from_user.id}:{a}")
+               for t, a in (("✅ Принять", "yes"), ("❌ Отказаться", "no"))]
+    await m.reply(f"🎉 Верно! Слово: <b>{html.escape(rows[0][1])}</b>\nСтать ведущим?",
+                  reply_markup=InlineKeyboardMarkup(inline_keyboard=[buttons]))
 
 
 @dp.callback_query(F.data.startswith("rps:"))
