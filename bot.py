@@ -14,12 +14,15 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import (CallbackQuery, ChatMemberUpdated, ChatPermissions,
                            InlineKeyboardButton, InlineKeyboardMarkup, Message)
 
+import mafia
+
 # Вставьте токен между кавычками. Репозиторий с токеном должен быть PRIVATE!
 # Если оставить пустым, бот возьмёт токен из GitHub Secrets (BOT_TOKEN).
 TOKEN = ""
 
 MAX_WARNS = 3
 dp = Dispatcher()
+dp.include_router(mafia.router)
 
 db = sqlite3.connect(os.getenv("DB_PATH", "bot.db"))
 db.executescript("""
@@ -117,7 +120,8 @@ HELP = """<b>Модерация</b> (ответом или @username)
 
 <b>Игра</b>
 /кнб — камень, ножницы, бумага
-/крок — крокодил, /крокстоп — остановить"""
+/крок — крокодил, /крокстоп — остановить
+/мафия — набор, /мстарт — начать, /мстоп — остановить"""
 
 
 async def create_role(m, args):
@@ -298,7 +302,7 @@ async def commands(m: Message, bot: Bot):
                               else "Вы сейчас не ведущий.")
     if cmd in ("start", "help", "помощь"):
         return await m.reply(HELP)
-    if cmd not in {"кнб", "rps", "стафф", "банлист", "мутлист", "del", "крок", "крокодил", "крокстоп", *ROLE_COMMANDS, *MOD_COMMANDS}:
+    if cmd not in {"кнб", "rps", "стафф", "банлист", "мутлист", "del", "крок", "крокодил", "крокстоп", *mafia.COMMANDS, *ROLE_COMMANDS, *MOD_COMMANDS}:
         return
     if m.chat.type == "private":
         return await m.reply("Эта команда работает только в группе.")
@@ -320,6 +324,8 @@ async def commands(m: Message, bot: Bot):
             return await m.reply("Остановить может ведущий или админ.")
         run("DELETE FROM croc WHERE chat=?", m.chat.id)
         return await m.reply("Игра остановлена.")
+    if cmd in mafia.COMMANDS:
+        return await mafia.command(m, cmd, bot, is_admin)
     if cmd == "стафф":
         return await m.reply(await staff(m, args))
     try:
