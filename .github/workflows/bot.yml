@@ -24,7 +24,7 @@ jobs:
       - name: Run bot
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-        run: timeout --signal=INT 5h45m python bot.py || [ $? -eq 124 ]
+        run: timeout --signal=INT 350m python bot.py || [ $? -eq 124 ]
       - uses: actions/cache/save@v4
         if: always()
         with:
