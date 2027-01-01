@@ -1,0 +1,32 @@
+name: bot
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 * * * *"
+concurrency:
+  group: bot          # одновременно работает только одна копия
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v4
+        with:
+          path: bot.db
+          key: bot-db-${{ github.run_id }}
+          restore-keys: bot-db-
+      - name: Run bot
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: timeout --signal=INT 5h45m python bot.py || [ $? -eq 124 ]
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: bot.db
+          key: bot-db-${{ github.run_id }}
