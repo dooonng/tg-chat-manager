@@ -14,6 +14,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import (CallbackQuery, ChatMemberUpdated, ChatPermissions,
                            InlineKeyboardButton, InlineKeyboardMarkup, Message)
 
+import guard
 import mafia
 
 # Вставьте токен между кавычками. Репозиторий с токеном должен быть PRIVATE!
@@ -23,6 +24,7 @@ TOKEN = ""
 MAX_WARNS = 3
 dp = Dispatcher()
 dp.include_router(mafia.router)
+dp.include_router(guard.router)
 
 db = sqlite3.connect(os.getenv("DB_PATH", "bot.db"))
 db.executescript("""
@@ -49,12 +51,17 @@ def remember(chat_id, user):
             (user.username or "").lower() or None, user.full_name)
 
 
+guard.init(run)
+
+
 def mention(user_id, name):
     return f'<a href="tg://user?id={user_id}">{html.escape(name)}</a>'
 
 
 @dp.message.outer_middleware()
 async def track_users(handler, message: Message, data):
+    if await guard.check(message, data["bot"], is_admin):
+        return
     remember(message.chat.id, message.from_user)
     if message.reply_to_message:
         remember(message.chat.id, message.reply_to_message.from_user)
@@ -121,6 +128,9 @@ HELP = """<b>Модерация</b> (ответом или @username)
 <b>Игра</b>
 /кнб — камень, ножницы, бумага
 /крок — крокодил, /крокстоп — остановить
+/тишина 10м, /тишина стоп — тишина в чате
+/зов текст — позвать всех
+/настро — фильтры; /слово+, /слово-, /слова
 /мафия — набор, /мстарт — начать, /мстоп — остановить"""
 
 
@@ -249,7 +259,9 @@ async def moderate(m: Message, bot: Bot, cmd: str, args: list):
     elif cmd == "размут":
         if member.status != "restricted":
             return "Пользователь не в муте."
-        defaults = (await bot.get_chat(chat)).permissions
+        saved = run("SELECT perms FROM silence WHERE chat=?", chat)
+        defaults = (ChatPermissions.model_validate_json(saved[0][0]) if saved
+                    else (await bot.get_chat(chat)).permissions)
         await bot.restrict_chat_member(chat, uid, defaults)
         mark(chat, uid, "mute", False)
         text = f"{who} снова может писать."
@@ -302,7 +314,7 @@ async def commands(m: Message, bot: Bot):
                               else "Вы сейчас не ведущий.")
     if cmd in ("start", "help", "помощь"):
         return await m.reply(HELP)
-    if cmd not in {"кнб", "rps", "стафф", "банлист", "мутлист", "del", "крок", "крокодил", "крокстоп", *mafia.COMMANDS, *ROLE_COMMANDS, *MOD_COMMANDS}:
+    if cmd not in {"кнб", "rps", "стафф", "банлист", "мутлист", "del", "крок", "крокодил", "крокстоп", *mafia.COMMANDS, *guard.COMMANDS, *ROLE_COMMANDS, *MOD_COMMANDS}:
         return
     if m.chat.type == "private":
         return await m.reply("Эта команда работает только в группе.")
@@ -326,6 +338,12 @@ async def commands(m: Message, bot: Bot):
         return await m.reply("Игра остановлена.")
     if cmd in mafia.COMMANDS:
         return await mafia.command(m, cmd, bot, is_admin)
+    if cmd in guard.COMMANDS:
+        try:
+            return await guard.command(m, cmd, args, bot, is_admin, parse_duration)
+        except TelegramAPIError as error:
+            logging.warning("Telegram: %s", error)
+            return await m.reply("Не получилось. Проверьте мои права админа.")
     if cmd == "стафф":
         return await m.reply(await staff(m, args))
     try:
@@ -366,7 +384,9 @@ async def croc_words(m: Message):
         word = normalize(m.text)
         if not 2 <= len(word) <= 40:
             return await m.answer("Слово должно быть от 2 до 40 символов.")
-        run("UPDATE croc SET word=? WHERE chat=?", word, rows[0][0])
+        if guard.is_bad(word):
+            return await m.answer("Такое слово нельзя. Загадайте приличное.")
+        run("UPDATE croc SET word=?, ts=? WHERE chat=?", word, time.time(), rows[0][0])
         await m.answer("Принято! Объясняйте слово в группе, не называя его.")
         return await m.bot.send_message(rows[0][0], "🐊 Слово загадано, угадывайте!")
     rows = run("SELECT host, word FROM croc WHERE chat=?", m.chat.id)
@@ -417,6 +437,7 @@ async def added(event: ChatMemberUpdated, bot: Bot):
 async def main():
     logging.basicConfig(level=logging.INFO)
     bot = Bot(TOKEN or os.environ["BOT_TOKEN"], default=DefaultBotProperties(parse_mode="HTML"))
+    watcher = asyncio.create_task(guard.watch(bot))  # noqa: F841
     await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
 
 
