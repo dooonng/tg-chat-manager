@@ -14,6 +14,8 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import (CallbackQuery, ChatMemberUpdated, ChatPermissions,
                            InlineKeyboardButton, InlineKeyboardMarkup, Message)
 
+import card
+import eco
 import guard
 import mafia
 
@@ -52,6 +54,8 @@ def remember(chat_id, user):
 
 
 guard.init(run)
+eco.init(run)
+run("CREATE TABLE IF NOT EXISTS stats(chat INT, user INT, count INT, PRIMARY KEY(chat, user))")
 
 
 def mention(user_id, name):
@@ -62,6 +66,10 @@ def mention(user_id, name):
 async def track_users(handler, message: Message, data):
     if await guard.check(message, data["bot"], is_admin):
         return
+    if message.from_user and not message.from_user.is_bot and message.chat.type != "private":
+        if not (message.text or "").startswith("/"):
+            run("INSERT INTO stats VALUES(?,?,1) ON CONFLICT(chat, user) DO UPDATE SET count=count+1",
+                message.chat.id, message.from_user.id)
     remember(message.chat.id, message.from_user)
     if message.reply_to_message:
         remember(message.chat.id, message.reply_to_message.from_user)
@@ -131,6 +139,8 @@ HELP = """<b>Модерация</b> (ответом или @username)
 /тишина 10м, /тишина стоп — тишина в чате
 /зов текст — позвать всех
 /настро — фильтры; /слово+, /слово-, /слова
+/стата — карточка со статистикой
+/игры — экономика и казино
 /мафия — набор, /мстарт — начать, /мстоп — остановить"""
 
 
@@ -314,6 +324,16 @@ async def commands(m: Message, bot: Bot):
                               else "Вы сейчас не ведущий.")
     if cmd in ("start", "help", "помощь"):
         return await m.reply(HELP)
+    if cmd == "стата":
+        if m.chat.type == "private" or m.sender_chat:
+            return await m.reply("Работает в группе, от своего имени.")
+        try:
+            return await card.send(m, args, bot, run, get_target, eco.get)
+        except TelegramAPIError as error:
+            logging.warning("Стата: %s", error)
+            return await m.reply("Не получилось. Проверьте мои права.")
+    if cmd in eco.COMMANDS:
+        return await eco.command(m, cmd, args, get_target)
     if cmd not in {"кнб", "rps", "стафф", "банлист", "мутлист", "del", "крок", "крокодил", "крокстоп", *mafia.COMMANDS, *guard.COMMANDS, *ROLE_COMMANDS, *MOD_COMMANDS}:
         return
     if m.chat.type == "private":
