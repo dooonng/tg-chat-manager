@@ -23,7 +23,7 @@ def safe(text, limit=22):
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-def render(avatar, name, rank, role, rep, level, progress, money, messages):
+def render(avatar, name, rank, role, rep, level, progress, money, messages, land, need):
     img = Image.new("RGB", (900, 500), "#0f1720")
     d = ImageDraw.Draw(img)
     d.rounded_rectangle((20, 20, 880, 480), 30, fill="#182533")
@@ -41,6 +41,8 @@ def render(avatar, name, rank, role, rep, level, progress, money, messages):
     d.text((295, 140), safe(rank, 30), "#5cc8ff", font(30, True))
     d.text((295, 195), "Роль: " + safe(role, 24), "#aab8c5", font(26))
 
+    d.text((295, 240), "Страна: " + safe(land, 34), "#aab8c5", font(26), "lm")
+
     for i, (title, value) in enumerate((("Репутация", rep), ("Уровень", level),
                                         ("Деньги", money), ("Сообщения", messages))):
         x = 60 + i * 200
@@ -50,12 +52,13 @@ def render(avatar, name, rank, role, rep, level, progress, money, messages):
 
     d.rounded_rectangle((60, 430, 840, 450), 10, fill="#22364a")
     d.rounded_rectangle((60, 430, 60 + max(int(780 * progress), 20), 450), 10, fill="#4ccd7a")
+    d.text((450, 465), f"До уровня {level + 1}: {need} сообщ.", "#aab8c5", font(18), "mm")
     out = io.BytesIO()
     img.save(out, "PNG")
     return out.getvalue()
 
 
-async def send(m, args, bot: Bot, run, get_target, get_profile):
+async def send(m, args, bot: Bot, run, get_target, get_profile, get_land):
     if args:
         target = get_target(m, args)
     else:
@@ -93,5 +96,6 @@ async def send(m, args, bot: Bot, run, get_target, get_profile):
         logging.warning("Аватарка: %s", error)
 
     picture = render(avatar, name, rank, roles[0][0] if roles else "нет", profile["rep"], level,
-                     (messages - start) / (end - start), profile["money"], messages)
+                     (messages - start) / (end - start), profile["money"], messages,
+                     get_land(uid), end - messages)
     await m.reply_photo(BufferedInputFile(picture, "stats.png"))

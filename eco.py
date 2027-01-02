@@ -6,7 +6,7 @@ import time
 OWNER_ID = 8827502259
 
 run = None
-JOBS = {"гражданин": (200, 400), "полиция": (300, 500), "опг": (100, 200)}
+JOBS = {"гражданин": (50000, 70000), "полиция": (60000, 90000), "опг": (50000, 60000)}
 ADMIN = {"дать", "забрать", "деньги", "реп", "админка"}
 COMMANDS = ADMIN | {"myid", "игры", "профиль", "бонус", "работа", "вступить", "перевод", "топ",
                     "казино", "монетка", "ограбить", "банкграб", "посадить"}
@@ -99,7 +99,7 @@ async def command(m, cmd, args, get_target):
     if cmd in ("бонус", "работа"):
         if left(uid, cmd):
             return await m.reply(f"Подождите {left(uid, cmd)} мин.")
-        pay = 500 if cmd == "бонус" else random.randint(*JOBS[me["job"]])
+        pay = 100000 if cmd == "бонус" else random.randint(*JOBS[me["job"]])
         wait(uid, cmd, 86400 if cmd == "бонус" else 3600)
         add(uid, pay)
         return await m.reply(f"💵 +{pay}")
@@ -156,22 +156,22 @@ async def command(m, cmd, args, get_target):
         run("DELETE FROM crimes WHERE chat=? AND thief=?", m.chat.id, other["id"])
         run("UPDATE eco SET jail=? WHERE id=?", time.time() + 1800, other["id"])
         add(other["id"], rep=-5)
-        add(uid, 300, 5)
-        return await m.reply(f"🚔 {victim} в тюрьме на 30 минут. Вам +300 и ⭐5.")
+        add(uid, 30000, 5)
+        return await m.reply(f"🚔 {victim} в тюрьме на 30 минут. Вам +30000 и ⭐5.")
 
     if me["job"] != "опг":
         return await m.reply("Только для ОПГ: /вступить опг")
     if left(uid, "rob"):
         return await m.reply(f"Затаитесь ещё на {left(uid, 'rob')} мин.")
-    if target and other["money"] < 100:
+    if target and other["money"] < 1000:
         return await m.reply("У него нечего брать.")
     wait(uid, "rob", 1800)
     bank = cmd == "банкграб"
     if random.random() > (0.3 if bank else 0.5):
-        fine = min(200, me["money"])
+        fine = min(10000, me["money"])
         add(uid, -fine, -1)
         return await m.reply(f"❌ Провал. Штраф {fine}.")
-    loot = random.randint(1000, 3000) if bank else min(other["money"] * random.randint(10, 30) // 100, 2000)
+    loot = random.randint(50000, 150000) if bank else min(other["money"] * random.randint(10, 30) // 100, 100000)
     if target:
         add(other["id"], -loot)
     add(uid, loot)

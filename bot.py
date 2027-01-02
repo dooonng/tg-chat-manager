@@ -15,6 +15,7 @@ from aiogram.types import (CallbackQuery, ChatMemberUpdated, ChatPermissions,
                            InlineKeyboardButton, InlineKeyboardMarkup, Message)
 
 import card
+import countries
 import eco
 import guard
 import mafia
@@ -55,6 +56,7 @@ def remember(chat_id, user):
 
 guard.init(run)
 eco.init(run)
+countries.init(run)
 run("CREATE TABLE IF NOT EXISTS stats(chat INT, user INT, count INT, PRIMARY KEY(chat, user))")
 
 
@@ -141,6 +143,8 @@ HELP = """<b>Модерация</b> (ответом или @username)
 /настро — фильтры; /слово+, /слово-, /слова
 /стата — карточка со статистикой
 /игры — экономика и казино
+/страны_помощь — страны и войны
+/уровни — как растёт уровень
 /мафия — набор, /мстарт — начать, /мстоп — остановить"""
 
 
@@ -324,11 +328,24 @@ async def commands(m: Message, bot: Bot):
                               else "Вы сейчас не ведущий.")
     if cmd in ("start", "help", "помощь"):
         return await m.reply(HELP)
+    if cmd == "страны_помощь":
+        return await m.reply(countries.HELP)
+    if cmd == "уровни":
+        return await m.reply("📈 Уровень растёт от сообщений:\n" + "\n".join(
+            f"{n} уровень — от {10 * (n - 1) ** 2}" for n in range(1, 11)))
+    if cmd in countries.COMMANDS:
+        async def notify(user_id, text):
+            try:
+                await bot.send_message(user_id, text)
+                return True
+            except TelegramAPIError:
+                return False
+        return await countries.command(m, cmd, args, notify)
     if cmd == "стата":
         if m.chat.type == "private" or m.sender_chat:
             return await m.reply("Работает в группе, от своего имени.")
         try:
-            return await card.send(m, args, bot, run, get_target, eco.get)
+            return await card.send(m, args, bot, run, get_target, eco.get, countries.label)
         except TelegramAPIError as error:
             logging.warning("Стата: %s", error)
             return await m.reply("Не получилось. Проверьте мои права.")
