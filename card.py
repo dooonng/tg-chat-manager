@@ -1,6 +1,7 @@
 """Картинка со статистикой: /стата"""
 import io
 import logging
+import os
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
@@ -8,6 +9,9 @@ from aiogram.types import BufferedInputFile
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans{}.ttf"
+
+
+TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "template.png")
 
 
 def font(size, bold=False):
@@ -23,38 +27,45 @@ def safe(text, limit=22):
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
+def fit(d, xy, text, size, fill, width):
+    """Пишет текст по центру, уменьшая шрифт, чтобы он влез."""
+    while size > 18 and d.textlength(text, font=font(size, True)) > width:
+        size -= 2
+    d.text(xy, text, fill, font(size, True), "mm")
+
+
 def render(avatar, name, rank, role, rep, level, progress, money, messages, land, need):
-    img = Image.new("RGB", (900, 500), "#0f1720")
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle((20, 20, 880, 480), 30, fill="#182533")
+    base = Image.open(TEMPLATE).convert("RGB")
+    img = base.copy()
 
+    size, box = 304, (684, 138)
     if avatar:
-        face = ImageOps.fit(Image.open(io.BytesIO(avatar)).convert("RGB"), (200, 200))
+        face = ImageOps.fit(Image.open(io.BytesIO(avatar)).convert("RGB"), (size, size))
     else:
-        face = Image.new("RGB", (200, 200), "#2b5278")
-        ImageDraw.Draw(face).text((100, 100), safe(name)[0].upper(), "white", font(96, True), "mm")
-    mask = Image.new("L", (200, 200))
-    ImageDraw.Draw(mask).ellipse((0, 0, 199, 199), fill=255)
-    img.paste(face, (60, 60), mask)
+        face = Image.new("RGB", (size, size), "#020601")
+        ImageDraw.Draw(face).text((152, 152), safe(name)[0].upper(), "#e8e8e8", font(190, True), "mm")
+    circle = Image.new("L", (size, size))
+    ImageDraw.Draw(circle).ellipse((0, 0, size - 1, size - 1), fill=255)
+    img.paste(face, box, circle)
+    # возвращаем пламя и корону поверх аватарки
+    area = (box[0], box[1], box[0] + size, box[1] + size)
+    part = base.crop(area)
+    flames = part.getchannel("G").point(lambda v: max(0, min(255, (v - 50) * 3)))
+    img.paste(part, box, flames)
 
-    d.text((295, 75), safe(name), "white", font(40, True))
-    d.text((295, 140), safe(rank, 30), "#5cc8ff", font(30, True))
-    d.text((295, 195), "Роль: " + safe(role, 24), "#aab8c5", font(26))
+    d = ImageDraw.Draw(img)
+    fit(d, (836, 500), safe(name).upper(), 92, "#f2f2f2", 700)
+    fit(d, (836, 585), safe(rank, 30), 40, "#39ff4a", 370)
+    fit(d, (836, 652), f"Роль: {safe(role, 20)}  •  {safe(land, 34)}", 32, "#c8cdd0", 1100)
+    for x, value in zip((265, 660, 1053, 1440), (rep, level, money, messages)):
+        fit(d, (x, 794), str(value), 62, "white", 220)
 
-    d.text((295, 240), "Страна: " + safe(land, 34), "#aab8c5", font(26), "lm")
+    # полоска опыта
+    d.rounded_rectangle((520, 855, 1150, 867), 6, fill="#0d2410")
+    d.rounded_rectangle((520, 855, 520 + max(int(630 * progress), 12), 867), 6, fill="#2bff3f")
 
-    for i, (title, value) in enumerate((("Репутация", rep), ("Уровень", level),
-                                        ("Деньги", money), ("Сообщения", messages))):
-        x = 60 + i * 200
-        d.rounded_rectangle((x, 295, x + 180, 400), 18, fill="#22364a")
-        d.text((x + 90, 325), title, "#aab8c5", font(22), "mm")
-        d.text((x + 90, 368), safe(str(value), 10), "white", font(30, True), "mm")
-
-    d.rounded_rectangle((60, 430, 840, 450), 10, fill="#22364a")
-    d.rounded_rectangle((60, 430, 60 + max(int(780 * progress), 20), 450), 10, fill="#4ccd7a")
-    d.text((450, 465), f"До уровня {level + 1}: {need} сообщ.", "#aab8c5", font(18), "mm")
     out = io.BytesIO()
-    img.save(out, "PNG")
+    img.save(out, "JPEG", quality=92)
     return out.getvalue()
 
 
@@ -98,4 +109,4 @@ async def send(m, args, bot: Bot, run, get_target, get_profile, get_land):
     picture = render(avatar, name, rank, roles[0][0] if roles else "нет", profile["rep"], level,
                      (messages - start) / (end - start), profile["money"], messages,
                      get_land(uid), end - messages)
-    await m.reply_photo(BufferedInputFile(picture, "stats.png"))
+    await m.reply_photo(BufferedInputFile(picture, "stats.jpg"))
