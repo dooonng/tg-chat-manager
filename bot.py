@@ -19,6 +19,7 @@ import countries
 import eco
 import guard
 import mafia
+import pole
 
 # Вставьте токен между кавычками. Репозиторий с токеном должен быть PRIVATE!
 # Если оставить пустым, бот возьмёт токен из GitHub Secrets (BOT_TOKEN).
@@ -142,6 +143,7 @@ HELP = """<b>Модерация</b> (ответом или @username)
 /зов текст — позвать всех
 /настро — фильтры; /слово+, /слово-, /слова
 /стата — карточка со статистикой
+/пч — поле чудес, /пчстоп — остановить
 /игры — экономика и казино
 /страны_помощь — страны и войны
 /уровни — как растёт уровень
@@ -326,6 +328,10 @@ async def commands(m: Message, bot: Bot):
                       time.time(), args[0][5:], m.from_user.id)
         return await m.answer("Напишите слово одним сообщением." if changed
                               else "Вы сейчас не ведущий.")
+    if cmd == "start" and m.chat.type == "private" and args == ["pch"]:
+        return await m.answer("Напишите слово одним сообщением.")
+    if cmd in ("пч", "пчстоп"):
+        return await pole.command(m, cmd, bot, is_admin)
     if cmd in ("start", "help", "помощь"):
         return await m.reply(HELP)
     if cmd == "страны_помощь":
@@ -413,6 +419,8 @@ async def commands(m: Message, bot: Bot):
 
 @dp.message(F.text)
 async def croc_words(m: Message):
+    if await pole.text(m):
+        return
     if m.chat.type == "private":
         rows = run("SELECT chat FROM croc WHERE host=? AND word IS NULL ORDER BY ts DESC",
                    m.from_user.id)
